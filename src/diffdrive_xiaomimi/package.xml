@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>diffdrive_xiaomimi</name>
+  <version>0.0.1</version>
+  <description>DiffDrive robot teleop with ESP32 and webcam</description>
+  <maintainer email="you@example.com">Your Name</maintainer>
+  <license>BSD</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+</package>

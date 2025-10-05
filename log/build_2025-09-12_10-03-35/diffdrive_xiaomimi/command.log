@@ -1,0 +1,2 @@
+Invoking command in '/home/ubuntu/xiaomimi/build/diffdrive_xiaomimi': /usr/bin/cmake /home/ubuntu/xiaomimi/src/diffdrive_xiaomimi -DCATKIN_INSTALL_INTO_PREFIX_ROOT=0 -DCMAKE_INSTALL_PREFIX=/home/ubuntu/xiaomimi/install/diffdrive_xiaomimi
+Invoked command in '/home/ubuntu/xiaomimi/build/diffdrive_xiaomimi' returned '1': /usr/bin/cmake /home/ubuntu/xiaomimi/src/diffdrive_xiaomimi -DCATKIN_INSTALL_INTO_PREFIX_ROOT=0 -DCMAKE_INSTALL_PREFIX=/home/ubuntu/xiaomimi/install/diffdrive_xiaomimi
