@@ -12,8 +12,7 @@ from flask import Flask, request, jsonify, render_template_string, send_file
 
 # =============== กล้องที่ใช้คาลิเบรต (หันลงพื้น/มองพื้นเอียงก็ได้) ===============
 CAM_INDEX = 0
-WIDTH, HEIGHT, FPS = 640, 480, 15
-
+WIDTH, HEIGHT, FPS = 200, 100, 15
 app = Flask(__name__)
 cap = None
 

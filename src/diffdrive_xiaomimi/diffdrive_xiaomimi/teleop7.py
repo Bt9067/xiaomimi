@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 import threading
-import sys, termios, tty, time, math, os
+import sys, termios, tty, time, math, os, logging
 import numpy as np
 import rclpy
 from rclpy.node import Node
@@ -37,14 +37,36 @@ VIEW_WIDTH, VIEW_HEIGHT, VIEW_FPS = 200, 100, 15
 # คุณภาพรูปในเว็บ (ปรับได้ 70–90; 85 = คมกำลังดี)
 JPEG_QUALITY_ODOM = 85
 JPEG_QUALITY_VIEW = 85
-                                                                                                                                                  
-# อัตรา encode JPEG (ต่อกล้อง) — 12–15fps พอให้ลื่นและไม่กินซีพียูเกิน
+
+# อัตรา encode JPEG (ต่อกล้อง)
 PUMP_FPS_ODOM = 15
 PUMP_FPS_VIEW = 15
 
 app = Flask(__name__)
 shared = {"x": 0.0, "y": 0.0, "th": 0.0, "dist": 0.0, "dist_cm": 0.0}
 shared_lock = Lock()
+
+# ===================== Quiet Flask/Werkzeug =====================
+def _silence_flask_logs(app):
+    # ปิด logger ของแอป Flask เอง
+    app.logger.disabled = True
+    # กดระดับ werkzeug ให้แสดงเฉพาะ error
+    try:
+        wz = logging.getLogger('werkzeug')
+        wz.setLevel(logging.ERROR)
+        wz.propagate = False
+        wz.handlers = []  # ตัด handler ออกเพื่อความเงียบ
+    except Exception:
+        pass
+    # ปิด access log ของ WSGIRequestHandler
+    try:
+        import werkzeug.serving as wzsv
+        class _QuietHandler(wzsv.WSGIRequestHandler):
+            def log_request(self, *args, **kwargs):
+                return
+        wzsv.WSGIRequestHandler = _QuietHandler
+    except Exception:
+        pass
 
 # ===================== กล้อง (low-latency + auto-reopen) =====================
 def open_camera(dev_index, width=640, height=480, fps=15):
@@ -269,7 +291,14 @@ def stats_json():
         })
 
 def run_flask():
+    _silence_flask_logs(app)  # 🔕 เงียบ access log
     app.run(host='0.0.0.0', port=5000, debug=False, use_reloader=False, threaded=True)
+
+# ======================= Keypress logger (พิมพ์เฉพาะตอนกด) =======================
+def _now_hms():
+    return time.strftime("%H:%M:%S")
+def log_k(msg: str):
+    print(f"[KEY {_now_hms()}] {msg}", flush=True)
 
 # ======================= Teleop Keyboard =======================
 class TeleopKeyboard(Node):
@@ -286,58 +315,153 @@ class TeleopKeyboard(Node):
         self.turn_min, self.turn_max = 0.2, 3.0
         self.servo_angle = 90; self.servo_step = 10; self._send_servo()
         self.servo2_angle = 90; self.servo3_angle = 90
+
     def _getch(self):
         fd = sys.stdin.fileno(); old = termios.tcgetattr(fd)
         try: tty.setraw(fd); ch = sys.stdin.read(1)
         finally: termios.tcsetattr(fd, termios.TCSADRAIN, old)
         return ch
+
     def _send_servo(self):
         msg = Int16(); msg.data = int(max(0, min(180, self.servo_angle)))
         self.pub_servo.publish(msg)
+
     def _send_servo2(self, angle):
         msg = Int16(); msg.data = int(max(0, min(180, angle)))
         self.pub_servo2.publish(msg)
+
     def _send_servo3(self, angle):
         msg = Int16(); msg.data = int(max(0, min(180, angle)))
         self.pub_servo3.publish(msg)
+
     def _publish_twist(self, vx, wz):
         msg = Twist(); msg.linear.x = float(vx); msg.angular.z = float(wz)
         self.pub_twist.publish(msg)
+
     def loop(self):
         while rclpy.ok():
             key = self._getch().lower() if sys.stdin.isatty() else ''
-            if not key: continue
-            if key == 'w': self._publish_twist(0.0, 0.0);  continue  # STOP
-            elif key == ' ': self._publish_twist(self.lin_speed, 0.0);  continue
-            elif key == 's': self._publish_twist(-self.lin_speed, 0.0); continue
-            elif key == 'a': self._publish_twist(0.0, -self.turn_speed); continue
-            elif key == 'd': self._publish_twist(0.0, self.turn_speed);  continue
-            elif key == '+': self.lin_speed=min(self.lin_speed+0.1,self.lin_max); continue
-            elif key == '-': self.lin_speed=max(self.lin_speed-0.1,self.lin_min); continue
-            elif key == '>': self.turn_speed=min(self.turn_speed+0.1,self.turn_max); continue
-            elif key == '<': self.turn_speed=max(self.turn_speed-0.1,self.turn_min); continue
-            #servo1
-            elif key == '[': self.servo_angle=max(0,self.servo_angle-10); self._send_servo(); continue
-            elif key == ']': self.servo_angle=min(180,self.servo_angle+10); self._send_servo(); continue
-            elif key == 'c': self.servo_angle=90; self._send_servo(); continue
-            #micro servo
-            elif key == 'p': self._send_servo2(0); continue
-            elif key == 'o': self._send_servo2(180); continue
-            #servo2
-            elif key == 'z': self.servo3_angle=max(0,self.servo3_angle-10); self._send_servo3(self.servo3_angle); continue
-            elif key == 'x': self.servo3_angle=min(180,self.servo3_angle+10); self._send_servo3(self.servo3_angle); continue
-            elif key == 'v': self.servo3_angle=90; self._send_servo3(self.servo3_angle); continue
-            #m20
-            elif key == 'j': self.pub_m20.publish(String(data="ON"));  continue
-            elif key == 'k': self.pub_m20.publish(String(data="OFF")); continue
-            #dc
-            elif key == 'u': self.pub_yellow.publish(String(data="RUN1S")); continue
-            elif key == 'q': break
+            if not key:
+                continue
 
-# ======================= DiffDrive / Aux (เดิม) =======================
+            if key == 'w':
+                self._publish_twist(0.0, 0.0)
+                log_k("STOP (vx=0.00, wz=0.00)")
+                continue
+
+            elif key == ' ':
+                self._publish_twist(self.lin_speed, 0.0)
+                log_k(f"FORWARD (vx={self.lin_speed:.2f}, wz=0.00)")
+                continue
+
+            elif key == 's':
+                self._publish_twist(-self.lin_speed, 0.0)
+                log_k(f"BACKWARD (vx={-self.lin_speed:.2f}, wz=0.00)")
+                continue
+
+            elif key == 'a':
+                self._publish_twist(0.0, -self.turn_speed)
+                log_k(f"TURN LEFT (vx=0.00, wz={-self.turn_speed:.2f})")
+                continue
+
+            elif key == 'd':
+                self._publish_twist(0.0, self.turn_speed)
+                log_k(f"TURN RIGHT (vx=0.00, wz={self.turn_speed:.2f})")
+                continue
+
+            elif key == '+':
+                old = self.lin_speed
+                self.lin_speed = min(self.lin_speed+0.1, self.lin_max)
+                log_k(f"LIN SPEED ++ ({old:.2f} -> {self.lin_speed:.2f})")
+                continue
+
+            elif key == '-':
+                old = self.lin_speed
+                self.lin_speed = max(self.lin_speed-0.1, self.lin_min)
+                log_k(f"LIN SPEED -- ({old:.2f} -> {self.lin_speed:.2f})")
+                continue
+
+            elif key == '>':
+                old = self.turn_speed
+                self.turn_speed = min(self.turn_speed+0.1, self.turn_max)
+                log_k(f"TURN SPEED ++ ({old:.2f} -> {self.turn_speed:.2f})")
+                continue
+
+            elif key == '<':
+                old = self.turn_speed
+                self.turn_speed = max(self.turn_speed-0.1, self.turn_min)
+                log_k(f"TURN SPEED -- ({old:.2f} -> {self.turn_speed:.2f})")
+                continue
+
+            # ----- Servo1 (main) -----
+            elif key == '[':
+                self.servo_angle = max(0, self.servo_angle-10); self._send_servo()
+                log_k(f"SERVO1 [{self.servo_angle:3d}°] (-10)")
+                continue
+            elif key == ']':
+                self.servo_angle = min(180, self.servo_angle+10); self._send_servo()
+                log_k(f"SERVO1 [{self.servo_angle:3d}°] (+10)")
+                continue
+            elif key == 'c':
+                self.servo_angle = 90; self._send_servo()
+                log_k("SERVO1 -> 90° (center)")
+                continue
+
+            # ----- Micro servo (servo2) -----
+            elif key == 'p':
+                self._send_servo2(0)
+                log_k("SERVO2 -> 0°")
+                continue
+            elif key == 'o':
+                self._send_servo2(180)
+                log_k("SERVO2 -> 180°")
+                continue
+
+            # ----- Servo3 -----
+            elif key == 'z':
+                self.servo3_angle = max(0, self.servo3_angle-10); self._send_servo3(self.servo3_angle)
+                log_k(f"SERVO3 [{self.servo3_angle:3d}°] (-10)")
+                continue
+            elif key == 'x':
+                self.servo3_angle = min(180, self.servo3_angle+10); self._send_servo3(self.servo3_angle)
+                log_k(f"SERVO3 [{self.servo3_angle:3d}°] (+10)")
+                continue
+            elif key == 'v':
+                self.servo3_angle = 90; self._send_servo3(self.servo3_angle)
+                log_k("SERVO3 -> 90° (center)")
+                continue
+
+            # ----- M20 motor -----
+            elif key == 'j':
+                self.pub_m20.publish(String(data="ON"))
+                log_k("M20 -> ON")
+                continue
+            elif key == 'k':
+                self.pub_m20.publish(String(data="OFF"))
+                log_k("M20 -> OFF")
+                continue
+
+            # ----- Yellow DC (run 1s) -----
+            elif key == 'u':
+                self.pub_yellow.publish(String(data="RUN1S"))
+                log_k("YELLOW -> RUN 1s")
+                continue
+
+            elif key == 'q':
+                log_k("QUIT")
+                break
+
+# ======================= DiffDrive / Aux =======================
 class DiffDriveSerial(Node):
-    def __init__(self, port='/dev/ttyUSB1', baud=115200):
+    def __init__(self, port='/dev/esp/drive', baud=115200):
         super().__init__('diffdrive_serial')
+        # ลดระดับ log เพื่อไม่ให้รก
+        try:
+            from rclpy.logging import LoggingSeverity
+            self.get_logger().set_level(LoggingSeverity.WARN)
+        except Exception:
+            pass
+
         self.subscription = self.create_subscription(Twist, 'cmd_vel', self.listener_callback, QoSProfile(depth=10))
         try:
             self.ser = serial.Serial(port, baud, timeout=1)
@@ -346,13 +470,16 @@ class DiffDriveSerial(Node):
             self.get_logger().error(f"❌ DiffDrive serial open failed on {port}: {e}")
             self.ser = None
         self.wheel_base = 0.18; self.max_speed_m_s = 0.76; self.max_pwm = 255
+
     def mps_to_pwm(self, vel_m_s):
         pwm = int((vel_m_s / self.max_speed_m_s) * self.max_pwm)
         return max(min(pwm, self.max_pwm), -self.max_pwm)
+
     def apply_deadzone(self, pwm, deadzone=30):
         if pwm > 0: return max(pwm, deadzone)
         if pwm < 0: return min(pwm, -deadzone)
         return 0
+
     def listener_callback(self, msg: Twist):
         v = msg.linear.x; w = msg.angular.z
         v_left  = (2*v - w*self.wheel_base) / 2.0
@@ -363,42 +490,63 @@ class DiffDriveSerial(Node):
         if self.ser:
             try: self.ser.write(cmd.encode('utf-8'))
             except Exception as e: self.get_logger().error(f"[DiffDrive] Serial write error: {e}")
-        self.get_logger().info(f"[DiffDrive] ➡ {cmd.strip()}")
+        # เปลี่ยนเป็น debug (จะไม่ขึ้นเพราะ set_level=WARN)
+        self.get_logger().debug(f"[DiffDrive] -> {cmd.strip()}")
 
 class AuxSerialNode(Node):
-    def __init__(self, port='/dev/ttyUSB0', baud=115200, yellow_pwm_default=200):
+    def __init__(self, port='/dev/esp/servo', baud=115200, yellow_pwm_default=200):
         super().__init__('aux_serial_node')
+        try:
+            from rclpy.logging import LoggingSeverity
+            self.get_logger().set_level(LoggingSeverity.WARN)
+        except Exception:
+            pass
+
         self.yellow_pwm_default = int(max(0, min(255, yellow_pwm_default)))
         try:
             self.ser = serial.Serial(port, baud, timeout=1); time.sleep(2)
             self.get_logger().info(f"✅ Connected Aux on {port}")
         except Exception as e:
             self.get_logger().error(f"❌ Aux serial open failed on {port}: {e}"); self.ser = None
+
         self.sub_servo   = self.create_subscription(Int16, 'servo_cmd',  self.on_servo,  10)
         self.sub_servo2  = self.create_subscription(Int16, 'servo2_cmd', self.on_servo2, 10)
         self.sub_servo3  = self.create_subscription(Int16, 'servo3_cmd', self.on_servo3, 10)
         self.sub_m20     = self.create_subscription(String, 'm20_cmd',    self.on_m20,   10)
         self.sub_yellow  = self.create_subscription(String, 'yellow_cmd', self.on_yellow,10)
+
     def _write(self, text: str):
-        if not self.ser: self.get_logger().error("Serial not ready"); return
-        try: self.ser.write(text.encode('utf-8'))
-        except Exception as e: self.get_logger().error(f"Aux serial write error: {e}")
+        if not self.ser:
+            self.get_logger().error("Serial not ready"); return
+        try:
+            self.ser.write(text.encode('utf-8'))
+        except Exception as e:
+            self.get_logger().error(f"Aux serial write error: {e}")
+
     def on_servo(self, msg: Int16):
         angle = int(max(0, min(180, msg.data))); self._write(f"S:{angle}\n")
+
     def on_servo2(self, msg: Int16):
         angle = int(max(0, min(180, msg.data))); self._write(f"S2:{angle}\n")
+
     def on_servo3(self, msg: Int16):
         angle = int(max(0, min(180, msg.data))); self._write(f"S3:{angle}\n")
+
     def on_m20(self, msg: String):
         val = msg.data.strip().upper()
         if val in ("ON","OFF"): self._write(f"M:{val}\n")
+
     def _yellow_run_1s(self):
-        pwm = self.yellow_pwm_default; self._write(f"Y:{pwm}\n"); time.sleep(1.0); self._write("Y:0\n")
+        pwm = self.yellow_pwm_default
+        self._write(f"Y:{pwm}\n")
+        time.sleep(1.0)
+        self._write("Y:0\n")
+
     def on_yellow(self, msg: String):
         if msg.data.strip().upper() == "RUN1S":
             threading.Thread(target=self._yellow_run_1s, daemon=True).start()
 
-# ======================= FlowOdom (เหมือนเดิม) =======================
+# ======================= FlowOdom =======================
 class FlowOdom(Node):
     CALIB_FILE = "bev_calib.npz"
     ROBOT_YAW_IN_BEV_RAD = 0.0
@@ -521,7 +669,7 @@ class FlowOdom(Node):
         od.header.stamp = self.get_clock().now().to_msg()
         od.header.frame_id = "odom_flow"; od.child_frame_id = "base_link"
         od.pose.pose.position.x = self.x; od.pose.pose.position.y = self.y
-        od.pose.pose.orientation = Quaternion(x=float(qx), y=float(qy), z=float(qz), w=float(qw))
+        od.pose.pose.orientation = Quaternion(x=float(qx), y=float(float(qy)), z=float(qz), w=float(qw))
         self.pub.publish(od)
 
         with shared_lock:
@@ -537,8 +685,8 @@ class FlowOdom(Node):
 def main():
     rclpy.init()
     teleop   = TeleopKeyboard()
-    dd_node  = DiffDriveSerial(port='/dev/ttyUSB1', baud=115200)
-    aux_node = AuxSerialNode (port='/dev/ttyUSB0', baud=115200)
+    dd_node  = DiffDriveSerial(port='/dev/esp/drive', baud=115200)
+    aux_node = AuxSerialNode (port='/dev/esp/servo', baud=115200)
 
     t_flask  = threading.Thread(target=run_flask, daemon=True)
     t_teleop = threading.Thread(target=teleop.loop,  daemon=True)
